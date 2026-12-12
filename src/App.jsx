@@ -1,273 +1,989 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  RING_COUNT,
+  RingTossSimulation,
+  getCountdownDurationMs,
+  getEndlessWaveConfig,
+} from './game/ringTossEngine';
+import {
+  playBossDefeatSound,
+  playBossHitSound,
+  playBossIntroSound,
+  playBounceTinkSound,
+  playCoalClearSound,
+  playGrinchFoiledSound,
+  playGrinchSneakSound,
+  playGrinchStealSound,
+  playHookSound,
+  playJetSound,
+  playPopOffSound,
+  playPowerUpSound,
+  playSantaBonusSound,
+  playSleighBellsSound,
+  playTickSound,
+  playTimeUpSound,
+  playVictorySound,
+  playWaveClearSound,
+  playWindGustSound,
+} from './game/sound';
 
-const FLAKE_COUNT = 150;  // how many snowflakes to spawn
+const DEFAULT_CHALLENGES = {
+  endless: true,
+  countdown: true,
+  thirdPole: true,
+  hardMode: true,
+  santa: true,
+  grinch: true,
+  gifts: true,
+  wind: false,
+  boss: false,
+};
+
+function getModeSuffix(challenges) {
+  if (challenges.endless) return 'endless_v1';
+  const c = challenges.countdown ? 1 : 0;
+  const p = challenges.thirdPole ? 1 : 0;
+  const h = challenges.hardMode ? 1 : 0;
+  const s = challenges.santa ? 1 : 0;
+  const g = challenges.grinch ? 1 : 0;
+  const f = challenges.gifts ? 1 : 0;
+  const w = challenges.wind ? 1 : 0;
+  const b = challenges.boss ? 1 : 0;
+  return `c${c}_p${p}_h${h}_s${s}_g${g}_f${f}_w${w}_b${b}`;
+}
+
+function readStoredNumber(key) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredNumber(key, val) {
+  try {
+    window.localStorage.setItem(key, String(Math.round(val)));
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+function readBestScore(challenges) {
+  return readStoredNumber(`snowglobe_ringtoss_score_${getModeSuffix(challenges)}`);
+}
+
+function saveBestScore(challenges, score) {
+  saveStoredNumber(`snowglobe_ringtoss_score_${getModeSuffix(challenges)}`, score);
+}
+
+function readBestWave() {
+  return readStoredNumber('snowglobe_ringtoss_endless_best_wave');
+}
+
+function saveBestWave(wave) {
+  saveStoredNumber('snowglobe_ringtoss_endless_best_wave', wave);
+}
+
+function formatTime(ms) {
+  const totalTenths = Math.floor(Math.max(0, ms) / 100);
+  const tenths = totalTenths % 10;
+  const totalSeconds = Math.floor(totalTenths / 10);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return `${mm}:${ss}.${tenths}`;
+}
 
 export default function App() {
-  // getting reference to canvasElement element
-  const canvasElementReference = useRef(null);
-  // for device permissions
+  const canvasRef = useRef(null);
+  const simRef = useRef(null);
+  const hudPillRef = useRef(null);
+  const timerTextRef = useRef(null);
+  const powerUpBarRef = useRef(null);
+  const mutedRef = useRef(false);
+  const challengesRef = useRef(DEFAULT_CHALLENGES);
+  const holdIntervalsRef = useRef({ left: null, right: null });
+
   const [needsDevicePermission, setNeedsDevicePermission] = useState(
     typeof DeviceMotionEvent !== 'undefined' &&
       typeof DeviceMotionEvent.requestPermission === 'function'
   );
+  const [motionError, setMotionError] = useState(null);
+  const [gameEnabled, setGameEnabled] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [challenges, setChallenges] = useState(DEFAULT_CHALLENGES);
 
-  // Store isolated shake acceleration + gentle gravity tilt
+  const [round, setRound] = useState(() => ({
+    wave: 1,
+    endless: DEFAULT_CHALLENGES.endless,
+    totalRingsStacked: 0,
+    hookedCount: 0,
+    score: 0,
+    santaCatches: 0,
+    grinchesFoiled: 0,
+    grinchSteals: 0,
+    giftsCollected: 0,
+    bossesDefeated: 0,
+    bossActive: false,
+    started: false,
+    elapsedMs: 0,
+    remainingMs: getCountdownDurationMs(DEFAULT_CHALLENGES),
+    combo: 0,
+    bestCombo: 0,
+    won: false,
+    lost: false,
+    jetCount: 0,
+    poppedCount: 0,
+  }));
+  const [showEndCard, setShowEndCard] = useState(false);
+  const [activePowerUp, setActivePowerUp] = useState(null);
+  const [isNewBest, setIsNewBest] = useState(false);
+  const [bestScore, setBestScore] = useState(() => readBestScore(DEFAULT_CHALLENGES));
+  const [bestWave, setBestWave] = useState(() => readBestWave());
+  const [pressedJets, setPressedJets] = useState({ left: false, right: false });
+
   const deviceMotion = useRef({
     shakenInXDirection: 0,
     shakenInYDirection: 0,
+    shakenInZDirection: 0,
     tiltedInXDirection: 0,
+    hasOrientationTilt: false,
     deviceLastGravityXValue: 0,
     deviceLastGravityYValue: 0,
+    deviceLastGravityZValue: 0,
     gravityInitialized: false,
   });
 
-  // this is only run if the user needs to
-  // to give permissions for collecting 
-  // device motion
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    challengesRef.current = challenges;
+  }, [challenges]);
+
+  const handleDeviceMotion = useCallback((event) => {
+    const accelWithGravity = event.accelerationIncludingGravity;
+    const cleanAccel = event.acceleration;
+    const motion = deviceMotion.current;
+
+    let ax = 0;
+    let ay = 0;
+    let az = 0;
+
+    // Always track gravity delta as a reliable fallback
+    let gravDx = 0;
+    let gravDy = 0;
+    let gravDz = 0;
+    const hasGravity =
+      accelWithGravity &&
+      (accelWithGravity.x !== null ||
+        accelWithGravity.y !== null ||
+        accelWithGravity.z !== null);
+
+    if (hasGravity) {
+      const gx = accelWithGravity.x || 0;
+      const gy = accelWithGravity.y || 0;
+      const gz = accelWithGravity.z || 0;
+      if (!motion.gravityInitialized) {
+        motion.deviceLastGravityXValue = gx;
+        motion.deviceLastGravityYValue = gy;
+        motion.deviceLastGravityZValue = gz;
+        motion.gravityInitialized = true;
+      } else {
+        gravDx = gx - motion.deviceLastGravityXValue;
+        gravDy = gy - motion.deviceLastGravityYValue;
+        gravDz = gz - motion.deviceLastGravityZValue;
+        motion.deviceLastGravityXValue = gx;
+        motion.deviceLastGravityYValue = gy;
+        motion.deviceLastGravityZValue = gz;
+      }
+    }
+
+    const hasClean =
+      cleanAccel &&
+      ((cleanAccel.x !== null && cleanAccel.x !== 0) ||
+        (cleanAccel.y !== null && cleanAccel.y !== 0) ||
+        (cleanAccel.z !== null && cleanAccel.z !== 0));
+
+    if (hasClean) {
+      ax = cleanAccel.x || 0;
+      ay = cleanAccel.y || 0;
+      az = cleanAccel.z || 0;
+    } else if (hasGravity) {
+      ax = gravDx;
+      ay = gravDy;
+      az = gravDz;
+    }
+
+    // Preserve peak shake acceleration between animation frames
+    const newMag = Math.hypot(ax, ay, az * 0.7);
+    const curMag = Math.hypot(
+      motion.shakenInXDirection,
+      motion.shakenInYDirection,
+      motion.shakenInZDirection * 0.7
+    );
+    if (newMag > curMag) {
+      motion.shakenInXDirection = ax;
+      motion.shakenInYDirection = ay;
+      motion.shakenInZDirection = az;
+    }
+
+    // Fallback tilt if deviceorientation hasn't provided standardized gamma
+    if (!motion.hasOrientationTilt && accelWithGravity && accelWithGravity.x !== null) {
+      motion.tiltedInXDirection = Math.max(-1, Math.min(1, -accelWithGravity.x / 9.8));
+    }
+  }, []);
+
+  const handleDeviceOrientation = useCallback((event) => {
+    if (event.gamma === null || event.gamma === undefined) return;
+    const motion = deviceMotion.current;
+    motion.hasOrientationTilt = true;
+    // Standardized across iOS & Android: tilting right gives positive gamma
+    motion.tiltedInXDirection = Math.max(-1, Math.min(1, event.gamma / 42));
+  }, []);
+
   const handleEnableMotion = async () => {
+    setMotionError(null);
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setMotionError('Motion sensors require HTTPS on mobile');
+      return;
+    }
     try {
-      const requestDeviceMotionPermission = await DeviceMotionEvent.requestPermission();
-      if (requestDeviceMotionPermission === 'granted') {
+      // Trigger permission requests synchronously inside the user gesture
+      const motionPromise =
+        typeof DeviceMotionEvent !== 'undefined' &&
+        typeof DeviceMotionEvent.requestPermission === 'function'
+          ? DeviceMotionEvent.requestPermission()
+          : Promise.resolve('granted');
+
+      const orientPromise =
+        typeof DeviceOrientationEvent !== 'undefined' &&
+        typeof DeviceOrientationEvent.requestPermission === 'function'
+          ? DeviceOrientationEvent.requestPermission().catch(() => 'denied')
+          : Promise.resolve('granted');
+
+      const [motionPerm] = await Promise.all([motionPromise, orientPromise]);
+      if (motionPerm === 'granted') {
         setNeedsDevicePermission(false);
+        // Re-bind listeners after iOS grants permission so events start flowing immediately
+        window.removeEventListener('devicemotion', handleDeviceMotion);
+        window.addEventListener('devicemotion', handleDeviceMotion);
+        window.removeEventListener('deviceorientation', handleDeviceOrientation);
+        window.addEventListener('deviceorientation', handleDeviceOrientation);
+      } else {
+        setMotionError('Motion permission was denied');
       }
     } catch (err) {
       console.error('Motion permission denied:', err);
+      setMotionError('Enable motion in Safari settings or use HTTPS');
     }
   };
 
-  useEffect(() => {
-    const canvasElement = canvasElementReference.current;
-    if (!canvasElement) return;
-    const canvasObject = canvasElement.getContext('2d');
-    let currentAnimationFrame;
+  const handleReset = useCallback(() => {
+    simRef.current?.resetGame();
+    setShowEndCard(false);
+    setIsNewBest(false);
+  }, []);
 
-    const resize = () => {
-      canvasElement.width = window.innerWidth;
-      canvasElement.height = window.innerHeight;
-    };
-    resize();
-    window.addEventListener('resize', resize);  // if screen is resize get updated dimensions
+  const handleToggleChallenge = useCallback((key) => {
+    setChallenges((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      challengesRef.current = next;
+      simRef.current?.setChallenges(next);
+      setBestScore(readBestScore(next));
+      setShowEndCard(false);
+      setIsNewBest(false);
+      return next;
+    });
+  }, []);
 
-    // 1. loading 'snowglobe_character' image
-    const snowmanImg = new Image();
-    snowmanImg.src = '/snowglobe_character/snowman-without-snow-svgrepo-com.svg'; // path of snowglobe character image
-    let snowmanLoaded = false;
-    snowmanImg.onload = () => {
-      snowmanLoaded = true;
-    };
+  const handleToggleMode = useCallback(() => {
+    setGameEnabled((prev) => {
+      const next = !prev;
+      simRef.current?.setGameEnabled(next);
+      if (next) {
+        setShowEndCard(false);
+        setIsNewBest(false);
+      }
+      return next;
+    });
+  }, []);
 
-    // Mobile Accelerometer Handler
-    const handleDeviceMotion = (event) => {
-      const deviceAccelerationIncludingGravity = event.accelerationIncludingGravity;  // for older devices (they include earth's gravity when shaken)
-      const cleanDeviceAcceleration = event.acceleration; // for modern devices (they don't include earth's gravity when shaken)
-      const currentDeviceMotion = deviceMotion.current;
+  const triggerJet = useCallback((side, power = 1.0) => {
+    if (simRef.current?.lost) return;
+    simRef.current?.fireJet(side, power);
+    playJetSound(mutedRef.current);
+  }, []);
 
-      if (cleanDeviceAcceleration && (cleanDeviceAcceleration.x !== null || cleanDeviceAcceleration.y !== null)) {
-        currentDeviceMotion.shakenInXDirection = cleanDeviceAcceleration.x || 0;
-        currentDeviceMotion.shakenInYDirection = cleanDeviceAcceleration.y || 0;
-      } else if (deviceAccelerationIncludingGravity && (deviceAccelerationIncludingGravity.x !== null || deviceAccelerationIncludingGravity.y !== null)) {
-        const deviceGravityInXDirection = deviceAccelerationIncludingGravity.x || 0;
-        const deviceGravityInYDirection = deviceAccelerationIncludingGravity.y || 0;
-        if (!currentDeviceMotion.gravityInitialized) {
-          currentDeviceMotion.deviceLastGravityXValue = deviceGravityInXDirection;
-          currentDeviceMotion.deviceLastGravityYValue = deviceGravityInYDirection;
-          currentDeviceMotion.gravityInitialized = true;
+  const stopJetHold = useCallback((side) => {
+    if (holdIntervalsRef.current[side]) {
+      clearInterval(holdIntervalsRef.current[side]);
+      holdIntervalsRef.current[side] = null;
+    }
+    setPressedJets((prev) => (prev[side] ? { ...prev, [side]: false } : prev));
+  }, []);
+
+  const startJetHold = useCallback(
+    (side) => {
+      if (simRef.current?.lost) return;
+      setPressedJets((prev) => (prev[side] ? prev : { ...prev, [side]: true }));
+      triggerJet(side, 1.0);
+      if (holdIntervalsRef.current[side]) {
+        clearInterval(holdIntervalsRef.current[side]);
+      }
+      holdIntervalsRef.current[side] = setInterval(() => {
+        if (simRef.current?.lost) {
+          stopJetHold(side);
           return;
         }
-        currentDeviceMotion.shakenInXDirection = deviceGravityInXDirection - currentDeviceMotion.deviceLastGravityXValue;
-        currentDeviceMotion.shakenInYDirection = deviceGravityInYDirection - currentDeviceMotion.deviceLastGravityYValue;
-        currentDeviceMotion.deviceLastGravityXValue = deviceGravityInXDirection;
-        currentDeviceMotion.deviceLastGravityYValue = deviceGravityInYDirection;
-      }
+        triggerJet(side, 0.78);
+      }, 210);
+    },
+    [stopJetHold, triggerJet]
+  );
 
-      if (deviceAccelerationIncludingGravity && deviceAccelerationIncludingGravity.x !== null) {
-        currentDeviceMotion.tiltedInXDirection = Math.max(-1, Math.min(1, deviceAccelerationIncludingGravity.x / 9.8));
-      }
+  // Main Canvas simulation & accelerometer setup
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const holdIntervals = holdIntervalsRef.current;
+
+    const recordVictoryScore = (score) => {
+      const activeChallenges = challengesRef.current;
+      setBestScore((prevBest) => {
+        if (score > 0 && (prevBest === null || score > prevBest)) {
+          saveBestScore(activeChallenges, score);
+          setIsNewBest(true);
+          return score;
+        }
+        setIsNewBest(false);
+        return prevBest;
+      });
     };
-    // when user shakes device run handleDeviceMotion function
-    window.addEventListener('devicemotion', handleDeviceMotion);
 
-    // initializing snowflakes
-    const snowglobeSnowflakes = Array.from({ length: FLAKE_COUNT }, () => {
-      const snowflakeZPosition = Math.random(); // how far away the snowflake is away from the screen
-      const snowflakeSize = 1.2 + snowflakeZPosition * 3.2;
+    const sim = new RingTossSimulation(canvas, challengesRef.current, {
+      onProgress: (snap) => {
+        setRound(snap);
+      },
+      onTimerTick: (displayMs, urgent, powerUpRatio) => {
+        if (timerTextRef.current) {
+          timerTextRef.current.textContent = formatTime(displayMs);
+          timerTextRef.current.classList.toggle('is-urgent', urgent);
+        }
+        if (hudPillRef.current) {
+          hudPillRef.current.classList.toggle('is-urgent', urgent);
+        }
+        if (powerUpBarRef.current) {
+          powerUpBarRef.current.style.transform = `scaleX(${powerUpRatio || 0})`;
+        }
+      },
+      onPowerUpChange: (powerUp) => {
+        setActivePowerUp(powerUp);
+      },
+      onGiftCollected: (info) => {
+        setRound(info);
+        playPowerUpSound(info.powerUpType, mutedRef.current);
+      },
+      onWaveClear: (snap) => {
+        setRound(snap);
+        playWaveClearSound(snap.wave, mutedRef.current);
+        setBestWave((prev) => {
+          if (prev === null || snap.wave > prev) {
+            saveBestWave(snap.wave);
+            return snap.wave;
+          }
+          return prev;
+        });
+      },
+      onWindGust: () => {
+        playWindGustSound(mutedRef.current);
+      },
+      onBossIntro: (snap) => {
+        setRound(snap);
+        playBossIntroSound(mutedRef.current);
+      },
+      onBossHit: (info) => {
+        setRound(info);
+        playBossHitSound(info.bossHp, mutedRef.current);
+      },
+      onBossDefeat: (snap) => {
+        setRound(snap);
+        playBossDefeatSound(mutedRef.current);
+      },
+      onCoalClear: (snap) => {
+        setRound(snap);
+        playCoalClearSound(mutedRef.current);
+      },
+      onRingHooked: (info) => {
+        setRound(info);
+        playHookSound(info.hookedCount, mutedRef.current, info.isGolden);
 
-      return {
-        x: Math.random() * canvasElement.width, // snowflake x position
-        y: canvasElement.height - snowflakeSize - Math.random() * 10, // snowflake y position
-        snowflakeVelocityX: 0,  // snowflake's velocity in x direction
-        snowflakeVelocityY: 0,  // snowflake's velocity in y direction
-        snowflakeSize,  // radius of snowflake
-        snowflakeOpacity: 0.35 + snowflakeZPosition * 0.65, // how see-through a snowflake is 
-        snowflakeSinkSpeed: 0.005 + snowflakeZPosition * 0.012,  // how fast a snowflake falls down
-        snowflakeDrag: 0.91 + snowflakeZPosition * 0.02, // how slow a snowflake falls down
-        snowflakeTurbulence: 0.5 + Math.random() * 1.1,  // snowflake choas multiplier
-        snowflakeSwayPosition: Math.random() * Math.PI * 2, // snowflake sway position when coming back down
-        snowflakeSwaySpeed: 0.015 + Math.random() * 0.025,  // how fast a snowflake sways
-      };
+        if (info.won) {
+          setShowEndCard(true);
+          playVictorySound(mutedRef.current);
+          recordVictoryScore(info.score);
+        }
+      },
+      onSantaApproach: () => {
+        playSleighBellsSound(mutedRef.current);
+      },
+      onSantaCatch: (info) => {
+        setRound(info);
+        playSantaBonusSound(mutedRef.current);
+
+        if (info.won) {
+          setShowEndCard(true);
+          playVictorySound(mutedRef.current);
+          recordVictoryScore(info.score);
+        }
+      },
+      onGrinchSneak: () => {
+        playGrinchSneakSound(mutedRef.current);
+      },
+      onGrinchFoiled: (snap) => {
+        setRound(snap);
+        playGrinchFoiledSound(mutedRef.current);
+      },
+      onGrinchSteal: (snap) => {
+        setRound(snap);
+        playGrinchStealSound(mutedRef.current);
+      },
+      onRingPopped: (snap) => {
+        setRound(snap);
+        playPopOffSound(mutedRef.current);
+      },
+      onBounceMismatch: () => {
+        playBounceTinkSound(mutedRef.current);
+      },
+      onCountdownTick: () => {
+        playTickSound(mutedRef.current);
+      },
+      onTimeUp: (snap) => {
+        setRound(snap);
+        setShowEndCard(true);
+        playTimeUpSound(mutedRef.current);
+        if (challengesRef.current.endless) {
+          recordVictoryScore(snap.score);
+          setBestWave((prev) => {
+            if (prev === null || snap.wave > prev) {
+              saveBestWave(snap.wave);
+              return snap.wave;
+            }
+            return prev;
+          });
+        } else {
+          setIsNewBest(false);
+        }
+      },
     });
+    simRef.current = sim;
 
-    let lastScreenXPosition = window.screenX;
-    let lastScreenYPosition = window.screenY;
-    let waterTurbulence = 0;  // water chaos multiplier (0 = calm | 1 = crazy)
-    let screenRefreshTimer = 0;
-
-    const update = () => {
-      screenRefreshTimer += 1;
-
-      const browserWindowMovementX = window.screenX - lastScreenXPosition;
-      const browserWindowMovementY = window.screenY - lastScreenYPosition;
-      lastScreenXPosition = window.screenX;
-      lastScreenYPosition = window.screenY;
-
-      const currentDeviceMotion = deviceMotion.current;
-
-      const mobileMovementX = Math.abs(currentDeviceMotion.shakenInXDirection) > 6.0 ? currentDeviceMotion.shakenInXDirection : 0;
-      const mobileMovementY = Math.abs(currentDeviceMotion.shakenInYDirection) > 6.0 ? currentDeviceMotion.shakenInYDirection : 0;
-
-      currentDeviceMotion.shakenInXDirection *= 0.65;
-      currentDeviceMotion.shakenInYDirection *= 0.65;
-
-      const screenWidth = canvasElement.width;
-      const screenHeight = canvasElement.height;
-
-      const browserWindowShakeSpeed = Math.hypot(browserWindowMovementX, browserWindowMovementY); // track how fast the browser window shook
-      const mobileShakeSpeed = Math.hypot(mobileMovementX, mobileMovementY);  // track how fast the mobile device shook
-      const totalShakeSpeed = browserWindowShakeSpeed * 0.4 + mobileShakeSpeed * 4.5; // get total between the mobile and browser window
-
-      // shake speed sensitivity check (smaller number don't have to shake hard | larger number need to shake harder)
-      if (totalShakeSpeed > 2.5) {
-        // get minimum between 1 and waterTurbulence + totalShakeSpeed * 0.006
-        waterTurbulence = Math.min(1, waterTurbulence + totalShakeSpeed * 0.006);
-      }
-      waterTurbulence *= 0.95; // how fast the snowglobe water calms down and starts pulling snowflakes down
-
-      // Clear the canvasElement
-      canvasObject.clearRect(0, 0, screenWidth, screenHeight);
-
-      // 2. drawing snowman in canvasElement
-      if (snowmanLoaded) {
-        const characterWidth = Math.min(180, screenWidth * 0.4); // Adaptive size: max 180px, or 40% of screen width
-        const characterHeight = characterWidth; // Keeps character aspect ratio
-        const characterXPosition = screenWidth / 2 - characterWidth / 2; // Center character horizontally
-        const characterYPosition = screenHeight - characterHeight; // Place character on bottom of the screen
-        
-        // add character to the canvas element
-        canvasObject.drawImage(snowmanImg, characterXPosition, characterYPosition, characterWidth, characterHeight);
-      }
-
-      // 3. Update & Draw flakes
-      for (let i = 0; i < snowglobeSnowflakes.length; i++) {
-        const currentSnowflake = snowglobeSnowflakes[i];
-
-        if (browserWindowShakeSpeed > 3) {
-          currentSnowflake.snowflakeVelocityX += (-browserWindowMovementX * 0.05 + (Math.random() - 0.5) * browserWindowShakeSpeed * 0.1) * currentSnowflake.snowflakeTurbulence;
-          currentSnowflake.snowflakeVelocityY += (-browserWindowMovementY * 0.05 + (Math.random() - 0.5) * browserWindowShakeSpeed * 0.1) * currentSnowflake.snowflakeTurbulence;
-        }
-
-        if (mobileShakeSpeed > 6.0) {
-          const spreadX = (Math.random() - 0.5) * mobileShakeSpeed * 0.28;
-          currentSnowflake.snowflakeVelocityX += spreadX * currentSnowflake.snowflakeTurbulence;
-
-          // change this to quicken/slow down how fast flakes shoot to the top of the screen
-          const snowflakeFloatSpeed = mobileShakeSpeed * 0.025; 
-          currentSnowflake.snowflakeVelocityY -= snowflakeFloatSpeed * currentSnowflake.snowflakeTurbulence;
-        }
-
-        if (waterTurbulence > 0.02) {
-          const heightRatio = currentSnowflake.y / screenHeight;
-          currentSnowflake.snowflakeVelocityY -= waterTurbulence * 0.065 * heightRatio * currentSnowflake.snowflakeTurbulence;
-          currentSnowflake.snowflakeVelocityX += (Math.random() - 0.5) * waterTurbulence * 0.22 * currentSnowflake.snowflakeTurbulence;
-        }
-
-        currentSnowflake.snowflakeVelocityY += currentSnowflake.snowflakeSinkSpeed;
-        currentSnowflake.snowflakeVelocityX += -currentDeviceMotion.tiltedInXDirection * 0.012 + Math.sin(screenRefreshTimer * currentSnowflake.snowflakeSwaySpeed + currentSnowflake.snowflakeSwayPosition) * 0.015;
-
-        currentSnowflake.snowflakeVelocityX *= currentSnowflake.snowflakeDrag;
-        currentSnowflake.snowflakeVelocityY *= currentSnowflake.snowflakeDrag;
-
-        currentSnowflake.x += currentSnowflake.snowflakeVelocityX;
-        currentSnowflake.y += currentSnowflake.snowflakeVelocityY;
-
-        const floor = screenHeight - currentSnowflake.snowflakeSize;
-        if (currentSnowflake.y >= floor) {
-          currentSnowflake.y = floor;
-          currentSnowflake.snowflakeVelocityY = 0;
-          currentSnowflake.snowflakeVelocityX *= 0.8;
-        } else if (currentSnowflake.y < currentSnowflake.snowflakeSize) {
-          currentSnowflake.y = currentSnowflake.snowflakeSize;
-          currentSnowflake.snowflakeVelocityY *= -0.15;
-        }
-
-        if (currentSnowflake.x >= screenWidth - currentSnowflake.snowflakeSize) {
-          currentSnowflake.x = screenWidth - currentSnowflake.snowflakeSize;
-          currentSnowflake.snowflakeVelocityX *= -0.25;
-        } else if (currentSnowflake.x < currentSnowflake.snowflakeSize) {
-          currentSnowflake.x = currentSnowflake.snowflakeSize;
-          currentSnowflake.snowflakeVelocityX *= -0.25;
-        }
-
-        canvasObject.beginPath(); // create new drawing of snowflake
-        // draw new snowflake on updated x and y positions in the canvas
-        canvasObject.arc(
-          currentSnowflake.x, 
-          currentSnowflake.y, 
-          currentSnowflake.snowflakeSize, 
-          0, 
-          Math.PI * 2
-        );
-        // use these styles for snowflake
-        canvasObject.fillStyle = `rgba(235, 245, 255, ${currentSnowflake.snowflakeOpacity})`;
-        // draw the new snowflake in the canvas
-        canvasObject.fill();
-      }
-
-      // refresh screen and run update again
-      currentAnimationFrame = requestAnimationFrame(update);
+    const handleResize = () => {
+      sim.resize(window.innerWidth, window.innerHeight);
     };
+    window.addEventListener('resize', handleResize);
 
-    // every time the device screen refreshes run the update function
-    currentAnimationFrame = requestAnimationFrame(update);
+    window.addEventListener('devicemotion', handleDeviceMotion);
+    window.addEventListener('deviceorientation', handleDeviceOrientation);
+
+    let rafId = 0;
+    let lastTimestamp = performance.now();
+
+    const loop = (now) => {
+      const dtSeconds = (now - lastTimestamp) / 1000;
+      lastTimestamp = now;
+      sim.step(dtSeconds, deviceMotion.current);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
 
     return () => {
-      cancelAnimationFrame(currentAnimationFrame);
-      window.removeEventListener('resize', resize);
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleResize);
       window.removeEventListener('devicemotion', handleDeviceMotion);
+      window.removeEventListener('deviceorientation', handleDeviceOrientation);
+      if (holdIntervals.left) clearInterval(holdIntervals.left);
+      if (holdIntervals.right) clearInterval(holdIntervals.right);
     };
-  }, []);
+  }, [handleDeviceMotion, handleDeviceOrientation]);
+
+  // Keyboard controls for desktop play
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.repeat) return;
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'KeyZ') {
+        e.preventDefault();
+        startJetHold('left');
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'Slash') {
+        e.preventDefault();
+        startJetHold('right');
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        if (!simRef.current?.lost) {
+          simRef.current?.triggerShakeBurst();
+          playJetSound(mutedRef.current);
+          setPressedJets({ left: true, right: true });
+        }
+      } else if (e.code === 'KeyR' && gameEnabled) {
+        e.preventDefault();
+        handleReset();
+      }
+    };
+
+    const handleKeyUp = (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'KeyZ') {
+        stopJetHold('left');
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'Slash') {
+        stopJetHold('right');
+      } else if (e.code === 'Space') {
+        setPressedJets({ left: false, right: false });
+      }
+    };
+
+    const handleBlur = () => {
+      stopJetHold('left');
+      stopJetHold('right');
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [gameEnabled, handleReset, startJetHold, stopJetHold]);
+
+  const isUrgent =
+    (challenges.endless || challenges.countdown) &&
+    round.started &&
+    !round.won &&
+    !round.lost &&
+    round.remainingMs <= 10000;
+
+  const displayTimeMs =
+    challenges.endless || challenges.countdown ? round.remainingMs : round.elapsedMs;
+
+  const waveCfg = challenges.endless ? getEndlessWaveConfig(round.wave) : null;
 
   return (
     <>
       <canvas
-        ref={canvasElementReference}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          display: 'block',
-          background: 'radial-gradient(circle at 50% 45%, #1c2b3d 0%, #090e17 100%)',
+        ref={canvasRef}
+        className="snowglobe-canvas"
+        onPointerDown={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          simRef.current?.tryCollectGiftAt(e.clientX - rect.left, e.clientY - rect.top);
         }}
       />
-      {needsDevicePermission && (
-        <button
-          onClick={handleEnableMotion}
-          style={{
-            position: 'fixed',
-            bottom: '24px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            padding: '12px 24px',
-            borderRadius: '999px',
-            border: '1px solid rgba(255,255,255,0.3)',
-            background: 'rgba(255,255,255,0.15)',
-            color: 'snow',
-            fontSize: '16px',
-            backdropFilter: 'blur(8px)',
-            cursor: 'pointer',
-            zIndex: 10,
-          }}
+
+      {/* Top HUD Header + Challenge Toggles */}
+      <header className="hud-header">
+        <div className="hud-top">
+          {gameEnabled ? (
+            <div
+              ref={hudPillRef}
+              className={`hud-pill${isUrgent ? ' is-urgent' : ''}`}
+              aria-live="polite"
+            >
+              {challenges.endless && (
+                <>
+                  <span className="hud-stat">
+                    <span className="hud-stat-value hud-wave">W{round.wave}</span>
+                  </span>
+                  <span className="hud-divider" aria-hidden="true" />
+                </>
+              )}
+              <span className="hud-stat">
+                <span className="hud-stat-label">Rings</span>
+                <span className="hud-stat-value">
+                  {round.hookedCount}/{RING_COUNT}
+                </span>
+              </span>
+              <span className="hud-divider" aria-hidden="true" />
+              <span className="hud-stat">
+                <span className="hud-stat-label">Pts</span>
+                <span className="hud-stat-value hud-score">{round.score}</span>
+              </span>
+              <span className="hud-divider" aria-hidden="true" />
+              <span className="hud-stat">
+                <span className="hud-stat-label">
+                  {challenges.endless || challenges.countdown ? 'Left' : 'Time'}
+                </span>
+                <span
+                  ref={timerTextRef}
+                  className={`hud-stat-value${isUrgent ? ' is-urgent' : ''}`}
+                >
+                  {formatTime(displayTimeMs)}
+                </span>
+              </span>
+              {bestScore !== null && (
+                <>
+                  <span className="hud-divider hud-best-wrap" aria-hidden="true" />
+                  <span className="hud-stat hud-best-wrap">
+                    <span className="hud-stat-label">Best</span>
+                    <span className="hud-stat-value hud-best">{bestScore}</span>
+                  </span>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="hud-pill">
+              <span className="hud-stat">Snowglobe Mode</span>
+            </div>
+          )}
+
+          <div className="hud-actions">
+            {gameEnabled && (
+              <button
+                type="button"
+                className="hud-icon-btn"
+                onClick={handleReset}
+                title="Reset rings (R)"
+              >
+                ↺ Reset
+              </button>
+            )}
+            <button
+              type="button"
+              className="hud-icon-btn icon-only"
+              onClick={() => setMuted((m) => !m)}
+              aria-label={muted ? 'Unmute sound effects' : 'Mute sound effects'}
+              title={muted ? 'Unmute sounds' : 'Mute sounds'}
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+            <button
+              type="button"
+              className="hud-icon-btn"
+              onClick={handleToggleMode}
+              title={gameEnabled ? 'Switch to zen snowglobe' : 'Play Ring Toss game'}
+            >
+              {gameEnabled ? 'Zen' : 'Play Game'}
+            </button>
+          </div>
+        </div>
+
+        {/* Challenge Modifier Toggles / Endless Wave Strip */}
+        {gameEnabled && (
+          <div className="challenge-bar" role="group" aria-label="Game modes and challenges">
+            <button
+              type="button"
+              className={`challenge-chip chip-endless${challenges.endless ? ' is-active' : ''}`}
+              aria-pressed={challenges.endless}
+              onClick={() => handleToggleChallenge('endless')}
+              title={
+                challenges.endless
+                  ? 'Endless Streak ON — tap to switch to Custom challenges'
+                  : 'Play Endless Snowglobe Streak (escalating waves!)'
+              }
+            >
+              ∞ Endless
+            </button>
+
+            {challenges.endless ? (
+              <div className="wave-status-pill">
+                <span>{waveCfg.boss ? `👑 Boss W${round.wave}` : `Wave ${round.wave}`}</span>
+                <span className="wave-icons" aria-label="Active wave modifiers">
+                  🎅🎁
+                  {waveCfg.thirdPole ? '🎩' : ''}
+                  {waveCfg.grinch ? '😈' : ''}
+                  {waveCfg.wind ? '🌬️' : ''}
+                  {waveCfg.hardMode ? '🔥' : ''}
+                  {waveCfg.boss ? '👑' : ''}
+                </span>
+                {bestWave !== null && <span className="wave-best">Best W{bestWave}</span>}
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-countdown${challenges.countdown ? ' is-active' : ''}`}
+                  aria-pressed={challenges.countdown}
+                  onClick={() => handleToggleChallenge('countdown')}
+                  title="Countdown Rush: beat the clock (+4s per ring, +1s combo bonus)"
+                >
+                  ⏱ Clock
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-pole${challenges.thirdPole ? ' is-active' : ''}`}
+                  aria-pressed={challenges.thirdPole}
+                  onClick={() => handleToggleChallenge('thirdPole')}
+                  title="3rd Pole: land the 2 Golden Rings on the Snowman's Top-Hat Peg"
+                >
+                  🎩 3rd Pole
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-hard${challenges.hardMode ? ' is-active' : ''}`}
+                  aria-pressed={challenges.hardMode}
+                  onClick={() => handleToggleChallenge('hardMode')}
+                  title="Hard Mode: blasting a stacked peg or shaking too hard pops the top ring off!"
+                >
+                  🔥 Hard
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-wind${challenges.wind ? ' is-active' : ''}`}
+                  aria-pressed={challenges.wind}
+                  onClick={() => handleToggleChallenge('wind')}
+                  title="Blizzard Crosswinds: periodic gusts sweep rings left or right!"
+                >
+                  🌬️ Wind
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-santa${challenges.santa ? ' is-active' : ''}`}
+                  aria-pressed={challenges.santa}
+                  onClick={() => handleToggleChallenge('santa')}
+                  title="Santa Fly-By: land a ring on Santa's sleigh for +500/+750 bonus points & +6s!"
+                >
+                  🎅 Santa
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-grinch${challenges.grinch ? ' is-active' : ''}`}
+                  aria-pressed={challenges.grinch}
+                  onClick={() => handleToggleChallenge('grinch')}
+                  title="Sneaky Grinch: blast jets or shake to shoo him away before he swipes a stacked ring (+250 bonus)!"
+                >
+                  😈 Grinch
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-gifts${challenges.gifts ? ' is-active' : ''}`}
+                  aria-pressed={challenges.gifts}
+                  onClick={() => handleToggleChallenge('gifts')}
+                  title="Gift Power-Ups: tap or bump floating presents for Time Freeze, Candy Magnet, or Mega Jets!"
+                >
+                  🎁 Gifts
+                </button>
+                <button
+                  type="button"
+                  className={`challenge-chip chip-boss${challenges.boss ? ' is-active' : ''}`}
+                  aria-pressed={challenges.boss}
+                  onClick={() => handleToggleChallenge('boss')}
+                  title="Grinch & Max Boss Sleigh: bonk him 3× with rings for +2000 & +18s while clearing Lumps of Coal!"
+                >
+                  👑 Boss
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Active Power-Up Banner (zero-re-render GPU transform progress bar) */}
+        {gameEnabled && activePowerUp && (
+          <div
+            className="powerup-pill"
+            style={{ borderColor: activePowerUp.color }}
+            aria-live="polite"
+          >
+            <span className="powerup-label" style={{ color: activePowerUp.color }}>
+              {activePowerUp.label}
+            </span>
+            <span className="powerup-track">
+              <span
+                ref={powerUpBarRef}
+                className="powerup-fill"
+                style={{ backgroundColor: activePowerUp.color }}
+              />
+            </span>
+          </div>
+        )}
+      </header>
+
+      {/* Victory / Endless Summary / Time's Up Overlay */}
+      {gameEnabled && showEndCard && (round.won || round.lost) && (
+        <section
+          className={`victory-card${round.lost && !challenges.endless ? ' is-loss' : ''}`}
+          role="dialog"
+          aria-label={round.won ? 'Round complete' : 'Run finished'}
         >
-          Tap to Enable Shake
-        </button>
+          {isNewBest && (
+            <span className="victory-badge">
+              {challenges.endless ? 'New Endless Record!' : 'New High Score!'}
+            </span>
+          )}
+          {round.lost && !isNewBest && (
+            <span className="victory-badge is-loss">
+              {challenges.endless ? 'Blizzard Settled' : 'Countdown Over'}
+            </span>
+          )}
+
+          <h2 className="victory-title">
+            {challenges.endless
+              ? `Wave ${round.wave} Reached!`
+              : round.won
+                ? `All ${RING_COUNT} Rings Stacked!`
+                : "Time's Up!"}
+          </h2>
+
+          {(round.santaCatches > 0 ||
+            round.grinchesFoiled > 0 ||
+            round.giftsCollected > 0 ||
+            round.bossesDefeated > 0) && (
+            <p className="victory-subtitle">
+              {[
+                round.bossesDefeated > 0 ? `👑 Boss ×${round.bossesDefeated}` : '',
+                round.santaCatches > 0 ? `🎅 Santa ×${round.santaCatches}` : '',
+                round.grinchesFoiled > 0 ? `😈 Foiled ×${round.grinchesFoiled}` : '',
+                round.giftsCollected > 0 ? `🎁 Gifts ×${round.giftsCollected}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+          {round.lost &&
+            !challenges.endless &&
+            round.santaCatches === 0 &&
+            round.grinchesFoiled === 0 &&
+            round.giftsCollected === 0 && (
+              <p className="victory-subtitle">
+                You stacked {round.hookedCount} of {RING_COUNT} rings before the blizzard settled.
+              </p>
+            )}
+
+          <div className="victory-stats">
+            <div>
+              <span className="victory-stat-num hud-best">{round.score}</span>
+              <span className="victory-stat-lbl">Score</span>
+            </div>
+            {challenges.endless ? (
+              <>
+                <div>
+                  <span className="victory-stat-num hud-wave">W{round.wave}</span>
+                  <span className="victory-stat-lbl">
+                    {bestWave ? `Best W${bestWave}` : 'Wave'}
+                  </span>
+                </div>
+                <div>
+                  <span className="victory-stat-num">{round.totalRingsStacked}</span>
+                  <span className="victory-stat-lbl">Rings</span>
+                </div>
+              </>
+            ) : round.won ? (
+              <>
+                <div>
+                  <span className="victory-stat-num">{formatTime(round.elapsedMs)}</span>
+                  <span className="victory-stat-lbl">Time</span>
+                </div>
+                {challenges.countdown && (
+                  <div>
+                    <span className="victory-stat-num" style={{ color: '#69db7c' }}>
+                      {formatTime(round.remainingMs)}
+                    </span>
+                    <span className="victory-stat-lbl">Left</span>
+                  </div>
+                )}
+                {challenges.hardMode && (
+                  <div>
+                    <span className="victory-stat-num" style={{ color: '#ff8787' }}>
+                      {round.poppedCount}
+                    </span>
+                    <span className="victory-stat-lbl">Pop-Offs</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div>
+                  <span className="victory-stat-num">
+                    {round.hookedCount}/{RING_COUNT}
+                  </span>
+                  <span className="victory-stat-lbl">Rings</span>
+                </div>
+                <div>
+                  <span className="victory-stat-num">{round.jetCount}</span>
+                  <span className="victory-stat-lbl">Pumps</span>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="victory-actions">
+            <button type="button" className="btn-primary" onClick={handleReset}>
+              {challenges.endless || round.won ? 'Play Again' : 'Try Again'}
+            </button>
+            {round.won && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowEndCard(false)}
+              >
+                Admire
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Prominent Floating Motion Permission Pill (iOS Safari) */}
+      {(needsDevicePermission || motionError) && (
+        <div className={`motion-banner${gameEnabled ? '' : ' is-zen'}`}>
+          {needsDevicePermission && (
+            <button type="button" className="motion-btn" onClick={handleEnableMotion}>
+              📱 Tap to Enable Shake &amp; Tilt
+            </button>
+          )}
+          {motionError && <div className="motion-error">{motionError}</div>}
+        </div>
+      )}
+
+      {/* Bottom Water-Jet Controls Dock */}
+      {gameEnabled && (
+        <footer className="controls-dock">
+          <button
+            type="button"
+            disabled={round.lost}
+            className={`jet-btn${pressedJets.left ? ' is-pressed' : ''}`}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startJetHold('left');
+            }}
+            onPointerUp={() => stopJetHold('left')}
+            onPointerLeave={() => stopJetHold('left')}
+            onPointerCancel={() => stopJetHold('left')}
+            aria-label="Fire left water jet"
+          >
+            <span className="jet-btn-label">🫧 Left Jet</span>
+            <span className="jet-key-hint">A / ←</span>
+          </button>
+
+          <div className="controls-center">
+            <div className={`controls-hint${round.started ? ' is-faded' : ''}`}>
+              {challenges.santa
+                ? 'Watch the sky for Santa! 🎅'
+                : challenges.thirdPole
+                  ? 'Gold rings → Top-Hat peg ★'
+                  : 'Pump jets · Shake · Tilt'}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={round.lost}
+            className={`jet-btn${pressedJets.right ? ' is-pressed' : ''}`}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startJetHold('right');
+            }}
+            onPointerUp={() => stopJetHold('right')}
+            onPointerLeave={() => stopJetHold('right')}
+            onPointerCancel={() => stopJetHold('right')}
+            aria-label="Fire right water jet"
+          >
+            <span className="jet-btn-label">Right Jet 🫧</span>
+            <span className="jet-key-hint">D / →</span>
+          </button>
+        </footer>
       )}
     </>
   );

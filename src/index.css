@@ -1,8 +1,675 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html,
-body {
+body,
+#root {
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #090e17;
+}
+
+.snowglobe-canvas {
+  position: fixed;
+  inset: 0;
+  display: block;
+  background: #090e17;
+  touch-action: none;
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+/* Top HUD Container */
+.hud-header {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(100% - 20px), 660px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(210, 235, 255, 0.22);
+  background: rgba(14, 24, 38, 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #eef6ff;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.hud-pill.is-urgent {
+  border-color: rgba(255, 107, 107, 0.72);
+  box-shadow: 0 0 18px rgba(255, 107, 107, 0.35);
+}
+
+.hud-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.hud-stat-label {
+  color: rgba(200, 224, 248, 0.72);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.hud-stat-value {
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.hud-stat-value.is-urgent {
+  color: #ff7a7a;
+  animation: urgent-pulse 600ms ease-in-out infinite;
+}
+
+@keyframes urgent-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.hud-best {
+  color: #ffd43b;
+}
+
+.hud-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(210, 235, 255, 0.2);
+}
+
+.hud-actions {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(210, 235, 255, 0.22);
+  background: rgba(14, 24, 38, 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #eaf4ff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 140ms ease, transform 100ms ease, border-color 140ms ease;
+}
+
+.hud-icon-btn:hover {
+  background: rgba(34, 56, 86, 0.72);
+  border-color: rgba(210, 235, 255, 0.42);
+}
+
+.hud-icon-btn:active {
+  transform: scale(0.95);
+}
+
+.hud-icon-btn.icon-only {
+  width: 34px;
+  padding: 0;
+}
+
+/* Challenge Modifier Chips Row */
+.challenge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.challenge-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(200, 224, 248, 0.18);
+  background: rgba(12, 22, 36, 0.46);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(210, 230, 250, 0.66);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: all 140ms ease;
+}
+
+.challenge-chip:hover {
+  border-color: rgba(210, 235, 255, 0.36);
+  color: #f0f8ff;
+}
+
+.challenge-chip.is-active {
+  color: #ffffff;
+}
+
+.challenge-chip.chip-countdown.is-active {
+  border-color: rgba(105, 219, 124, 0.62);
+  background: rgba(43, 138, 62, 0.32);
+  box-shadow: 0 0 12px rgba(105, 219, 124, 0.22);
+}
+
+.challenge-chip.chip-pole.is-active {
+  border-color: rgba(255, 212, 59, 0.65);
+  background: rgba(176, 120, 0, 0.34);
+  box-shadow: 0 0 12px rgba(255, 212, 59, 0.24);
+}
+
+.challenge-chip.chip-hard.is-active {
+  border-color: rgba(255, 115, 115, 0.65);
+  background: rgba(180, 42, 56, 0.34);
+  box-shadow: 0 0 12px rgba(255, 107, 107, 0.25);
+}
+
+.challenge-chip.chip-santa.is-active {
+  border-color: rgba(255, 185, 95, 0.72);
+  background: linear-gradient(135deg, rgba(210, 22, 46, 0.42), rgba(184, 128, 12, 0.36));
+  box-shadow: 0 0 12px rgba(255, 185, 95, 0.28);
+}
+
+.challenge-chip.chip-grinch.is-active {
+  border-color: rgba(148, 216, 45, 0.72);
+  background: rgba(64, 145, 36, 0.36);
+  box-shadow: 0 0 12px rgba(148, 216, 45, 0.28);
+}
+
+.challenge-chip.chip-gifts.is-active {
+  border-color: rgba(116, 192, 252, 0.72);
+  background: rgba(34, 118, 204, 0.38);
+  box-shadow: 0 0 12px rgba(116, 192, 252, 0.26);
+}
+
+.challenge-chip.chip-endless.is-active {
+  border-color: rgba(177, 151, 252, 0.78);
+  background: linear-gradient(135deg, rgba(103, 65, 217, 0.48), rgba(28, 126, 214, 0.42));
+  box-shadow: 0 0 12px rgba(177, 151, 252, 0.3);
+}
+
+.challenge-chip.chip-wind.is-active {
+  border-color: rgba(165, 216, 255, 0.72);
+  background: rgba(52, 130, 185, 0.38);
+  box-shadow: 0 0 12px rgba(165, 216, 255, 0.26);
+}
+
+.challenge-chip.chip-boss.is-active {
+  border-color: rgba(255, 212, 59, 0.78);
+  background: linear-gradient(135deg, rgba(112, 36, 128, 0.52), rgba(74, 145, 32, 0.44));
+  box-shadow: 0 0 12px rgba(255, 212, 59, 0.28);
+}
+
+.hud-wave {
+  color: #d0bfff;
+}
+
+.wave-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(200, 224, 248, 0.2);
+  background: rgba(11, 20, 34, 0.78);
+  color: #eaf4ff;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.wave-icons {
+  letter-spacing: 0.04em;
+}
+
+.wave-best {
+  color: #ffd43b;
+  font-size: 11px;
+}
+
+.powerup-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 20, 34, 0.86);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.powerup-label {
+  white-space: nowrap;
+}
+
+.powerup-track {
+  width: 68px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.powerup-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  transform: scaleX(1);
+  transition: transform 95ms linear;
+}
+
+.hud-score {
+  color: #ffd43b;
+}
+
+/* Bottom Water-Jet Controls Dock */
+.controls-dock {
+  position: fixed;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(100% - 24px), 660px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.jet-btn {
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 112px;
+  height: 58px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(155, 224, 255, 0.42);
+  background: linear-gradient(180deg, rgba(66, 155, 220, 0.42) 0%, rgba(25, 76, 128, 0.65) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f3faff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 0 18px rgba(77, 171, 247, 0.18);
+  transition: transform 80ms ease, box-shadow 120ms ease, background 120ms ease, border-color 120ms ease, opacity 160ms ease;
+}
+
+.jet-btn:hover:not(:disabled) {
+  border-color: rgba(185, 236, 255, 0.72);
+  background: linear-gradient(180deg, rgba(84, 176, 240, 0.52) 0%, rgba(30, 92, 152, 0.75) 100%);
+}
+
+.jet-btn.is-pressed:not(:disabled),
+.jet-btn:active:not(:disabled) {
+  transform: translateY(3px) scale(0.96);
+  border-color: #a5e8ff;
+  background: linear-gradient(180deg, rgba(105, 205, 255, 0.72) 0%, rgba(38, 120, 195, 0.88) 100%);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.4),
+    inset 0 2px 6px rgba(255, 255, 255, 0.42),
+    0 0 26px rgba(105, 210, 255, 0.55);
+}
+
+.jet-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.jet-btn-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jet-key-hint {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(215, 240, 255, 0.72);
+  letter-spacing: 0.04em;
+}
+
+.controls-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-bottom: 6px;
+  text-align: center;
+}
+
+.controls-hint {
+  font-size: 12px;
+  color: rgba(210, 232, 252, 0.62);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  transition: opacity 400ms ease;
+}
+
+.controls-hint.is-faded {
+  opacity: 0.35;
+}
+
+.motion-banner {
+  position: fixed;
+  bottom: max(82px, calc(env(safe-area-inset-bottom) + 76px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 25;
+  pointer-events: none;
+}
+
+.motion-banner.is-zen {
+  bottom: max(24px, env(safe-area-inset-bottom));
+}
+
+.motion-btn {
+  pointer-events: auto;
+  padding: 11px 20px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(180, 232, 255, 0.55);
+  background: rgba(18, 38, 64, 0.82);
+  color: #f4f9ff;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 0 18px rgba(105, 200, 255, 0.25);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.motion-btn:active {
+  transform: scale(0.96);
+}
+
+.motion-error {
+  pointer-events: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(160, 32, 48, 0.82);
+  border: 1px solid rgba(255, 135, 135, 0.55);
+  color: #fff0f0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Victory & Time's Up Modal */
+.victory-card {
+  position: fixed;
+  top: 23%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(100% - 32px), 356px);
+  padding: 22px 22px 18px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 236, 170, 0.42);
+  background: rgba(13, 24, 40, 0.84);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.54), 0 0 36px rgba(255, 209, 102, 0.16);
+  text-align: center;
+  color: #f3f9ff;
+  z-index: 30;
+  animation: victory-pop 280ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+.victory-card.is-loss {
+  border-color: rgba(255, 118, 118, 0.48);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.54), 0 0 36px rgba(255, 107, 107, 0.18);
+}
+
+@keyframes victory-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 14px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.victory-badge {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 212, 59, 0.2);
+  border: 1px solid rgba(255, 212, 59, 0.5);
+  color: #ffd43b;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.victory-badge.is-loss {
+  background: rgba(255, 107, 107, 0.18);
+  border-color: rgba(255, 107, 107, 0.5);
+  color: #ff8787;
+}
+
+.victory-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.victory-subtitle {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  color: rgba(205, 226, 248, 0.78);
+}
+
+.victory-stats {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin: 12px 0 18px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+}
+
+.victory-stat-num {
+  display: block;
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.victory-stat-lbl {
+  font-size: 11px;
+  color: rgba(200, 224, 248, 0.72);
+}
+
+.victory-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.btn-primary {
+  flex: 1;
+  height: 40px;
+  border-radius: 999px;
+  border: none;
+  background: linear-gradient(180deg, #56c2ff 0%, #2486d4 100%);
+  color: #061322;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 4px 14px rgba(56, 170, 245, 0.35);
+}
+
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+
+.btn-secondary {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(210, 235, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e6f3ff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  /* Disable costly real-time backdrop blurs & glowing box-shadows over the 60fps canvas on mobile GPUs */
+  .hud-pill,
+  .hud-icon-btn,
+  .challenge-chip,
+  .challenge-chip.is-active,
+  .jet-btn,
+  .jet-btn.is-pressed,
+  .motion-btn,
+  .victory-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  .hud-pill,
+  .hud-icon-btn {
+    background: rgba(11, 20, 34, 0.88);
+  }
+
+  .challenge-chip {
+    background: rgba(11, 20, 34, 0.82);
+  }
+
+  .jet-btn {
+    background: rgba(26, 82, 138, 0.9);
+  }
+
+  .jet-btn.is-pressed:not(:disabled),
+  .jet-btn:active:not(:disabled) {
+    background: rgba(46, 132, 206, 0.96);
+  }
+
+  .motion-btn {
+    background: rgba(16, 36, 62, 0.94);
+  }
+
+  .victory-card {
+    background: rgba(11, 21, 36, 0.96);
+  }
+}
+
+@media (max-width: 520px) {
+  .hud-pill {
+    gap: 8px;
+    padding: 6px 11px;
+    font-size: 12px;
+  }
+
+  .hud-best-wrap {
+    display: none;
+  }
+
+  .challenge-chip {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .jet-btn {
+    min-width: 98px;
+    height: 54px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+
+  .jet-key-hint {
+    display: none;
+  }
+
+  .controls-hint {
+    font-size: 11px;
+  }
 }
