@@ -1,5 +1,7 @@
 // Snowglobe Water-Ring Toss simulation & Canvas 2D renderer
-// Supports modular challenges: Countdown Rush, 3rd Golden Top-Hat Pole, and Hard Mode (Pop-Off)
+// Supports modular challenges: Countdown Rush, 3rd Golden Top-Hat Pole, Hard Mode, Santa, Grinch, Gifts, Endless Waves, Boss Waves, & Themes
+
+import { getThemeById } from './progression';
 
 export const RING_COUNT = 8;
 const DESKTOP_FLAKE_COUNT = 140;
@@ -107,7 +109,7 @@ export function computeLayout(width, height, gameEnabled, challenges) {
 
   const bottomReserve = gameEnabled ? Math.max(88, Math.min(116, height * 0.145)) : 0;
   const floorY = height - bottomReserve;
-  const topWall = gameEnabled ? (isCompact ? 96 : 92) : 0;
+  const topWall = gameEnabled ? (isCompact ? 114 : 92) : 0;
 
   const snowmanSize = gameEnabled
     ? Math.max(92, Math.min(162, playWidth * 0.31, (floorY - topWall) * 0.29))
@@ -270,10 +272,11 @@ export function createRings(layout, challenges) {
 }
 
 export class RingTossSimulation {
-  constructor(canvas, challenges = {}, callbacks = {}) {
+  constructor(canvas, challenges = {}, callbacks = {}, themeId = 'midnight') {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
     this.callbacks = callbacks;
+    this.theme = getThemeById(themeId);
 
     this.gameEnabled = true;
     const isEndless = Boolean(challenges.endless);
@@ -335,7 +338,11 @@ export class RingTossSimulation {
 
     // Round state
     this.wave = 1;
+    this.wavesCleared = 0;
     this.totalRingsStacked = 0;
+    this.goldenRingsHooked = 0;
+    this.doubleSantaAchieved = false;
+    this.coalsCleared = 0;
     this.waveTransitionMs = 0;
     this.waveBanner = null;
     this.hookedCount = 0;
@@ -380,6 +387,13 @@ export class RingTossSimulation {
     if (enabled) {
       this.resetGame();
     }
+  }
+
+  setTheme(themeId) {
+    const nextTheme = getThemeById(themeId);
+    if (this.theme.id === nextTheme.id) return;
+    this.theme = nextTheme;
+    this.rebuildStaticCaches();
   }
 
   setChallenges(nextChallenges) {
@@ -510,8 +524,12 @@ export class RingTossSimulation {
   getSnapshot() {
     return {
       wave: this.wave,
+      wavesCleared: this.wavesCleared,
       endless: this.challenges.endless,
       totalRingsStacked: this.totalRingsStacked,
+      goldenRingsHooked: this.goldenRingsHooked,
+      doubleSantaAchieved: this.doubleSantaAchieved,
+      coalsCleared: this.coalsCleared,
       hookedCount: this.hookedCount,
       totalRings: RING_COUNT,
       score: this.score,
@@ -535,7 +553,11 @@ export class RingTossSimulation {
 
   resetGame() {
     this.wave = 1;
+    this.wavesCleared = 0;
     this.totalRingsStacked = 0;
+    this.goldenRingsHooked = 0;
+    this.doubleSantaAchieved = false;
+    this.coalsCleared = 0;
     this.waveTransitionMs = 0;
     this.waveBanner = null;
     if (this.challenges.endless) {
@@ -1273,6 +1295,9 @@ export class RingTossSimulation {
 
               this.hookedCount += 1;
               this.totalRingsStacked += 1;
+              if (ring.isGolden) {
+                this.goldenRingsHooked += 1;
+              }
 
               // Combo tracking
               if (this.elapsedMs - this.lastHookElapsedMs <= COMBO_WINDOW_MS) {
@@ -1465,6 +1490,7 @@ export class RingTossSimulation {
     if (this.challenges.endless) {
       if (this.waveTransitionMs > 0) return;
       const clearedWave = this.wave;
+      this.wavesCleared += 1;
       const waveBonusPts = viaBossDefeat ? 2000 : 500 * clearedWave;
       const waveBonusMs = viaBossDefeat
         ? 18000
@@ -1693,6 +1719,9 @@ export class RingTossSimulation {
 
             // Big Santa Bonus Points & Countdown Time Bonus!
             const isDoubleSanta = s.caughtRings.length >= 2;
+            if (isDoubleSanta) {
+              this.doubleSantaAchieved = true;
+            }
             const bonusPts = ring.isGolden || isDoubleSanta ? 750 : 500;
             this.score += bonusPts;
 
@@ -2054,6 +2083,7 @@ export class RingTossSimulation {
     const c = this.coals[index];
     if (!c) return;
     this.coals.splice(index, 1);
+    this.coalsCleared += 1;
     this.score += 75;
     this.spawnSparkles(c.x, c.y, '#94d82d', 10);
     this.spawnSparkles(c.x, c.y, '#adb5bd', 8);
@@ -2432,9 +2462,10 @@ export class RingTossSimulation {
     const bctx = bgCanvas.getContext('2d', { alpha: false }) || bgCanvas.getContext('2d');
     if (bctx) {
       bctx.scale(this.dpr, this.dpr);
+      const theme = this.theme;
 
-      // Night-sky radial gradient baked once
-      const skyRadius = Math.max(width, height) * 0.72;
+      // Themed sky radial gradient baked once
+      const skyRadius = Math.max(width, height) * 0.74;
       const skyGrad = bctx.createRadialGradient(
         width * 0.5,
         height * 0.42,
@@ -2443,11 +2474,61 @@ export class RingTossSimulation {
         height * 0.42,
         skyRadius
       );
-      skyGrad.addColorStop(0, '#1d3047');
-      skyGrad.addColorStop(0.58, '#0d1624');
-      skyGrad.addColorStop(1, '#070b12');
+      skyGrad.addColorStop(0, theme.skyStops[0]);
+      skyGrad.addColorStop(0.58, theme.skyStops[1]);
+      skyGrad.addColorStop(1, theme.skyStops[2]);
       bctx.fillStyle = skyGrad;
       bctx.fillRect(0, 0, width, height);
+
+      // Theme-specific static sky art (pre-baked once into backdropCanvas = 0ms mobile FPS cost!)
+      if (theme.accent === 'aurora') {
+        const aurora1 = bctx.createLinearGradient(0, height * 0.08, width, height * 0.36);
+        aurora1.addColorStop(0, 'rgba(32, 224, 168, 0)');
+        aurora1.addColorStop(0.32, 'rgba(32, 224, 168, 0.22)');
+        aurora1.addColorStop(0.65, 'rgba(132, 94, 247, 0.2)');
+        aurora1.addColorStop(1, 'rgba(32, 224, 168, 0)');
+        bctx.fillStyle = aurora1;
+        bctx.beginPath();
+        bctx.moveTo(0, height * 0.22);
+        bctx.bezierCurveTo(width * 0.3, height * 0.05, width * 0.65, height * 0.32, width, height * 0.14);
+        bctx.lineTo(width, height * 0.36);
+        bctx.bezierCurveTo(width * 0.65, height * 0.5, width * 0.3, height * 0.24, 0, height * 0.38);
+        bctx.closePath();
+        bctx.fill();
+      } else if (theme.accent === 'embers') {
+        const hearth = bctx.createRadialGradient(
+          width * 0.5,
+          floorY,
+          12,
+          width * 0.5,
+          floorY,
+          Math.max(width * 0.55, 280)
+        );
+        hearth.addColorStop(0, 'rgba(255, 140, 50, 0.24)');
+        hearth.addColorStop(0.55, 'rgba(255, 90, 30, 0.08)');
+        hearth.addColorStop(1, 'rgba(255, 90, 30, 0)');
+        bctx.fillStyle = hearth;
+        bctx.fillRect(0, 0, width, height);
+      } else if (theme.accent === 'palace') {
+        // Subtle gilded crystalline dome arch
+        bctx.strokeStyle = 'rgba(255, 224, 130, 0.16)';
+        bctx.lineWidth = 2;
+        bctx.beginPath();
+        bctx.arc(width * 0.5, floorY * 0.56, Math.min(playWidth * 0.48, floorY * 0.48), Math.PI, 0);
+        bctx.stroke();
+      }
+
+      // Deterministic subtle starfield for Aurora, Candyland, & Royal Frost Palace
+      if (theme.accent === 'aurora' || theme.accent === 'stars' || theme.accent === 'palace') {
+        bctx.fillStyle =
+          theme.accent === 'palace' ? 'rgba(255, 240, 185, 0.55)' : 'rgba(255, 255, 255, 0.45)';
+        for (let i = 0; i < 32; i++) {
+          const sx = ((i * 197 + 53) % 1000) / 1000 * width;
+          const sy = ((i * 313 + 29) % 1000) / 1000 * (floorY * 0.68);
+          const sr = (i % 3 === 0 ? 1.8 : 1.1);
+          bctx.fillRect(sx, sy, sr, sr);
+        }
+      }
 
       if (this.gameEnabled) {
         if (width - playWidth > 24) {
@@ -2471,9 +2552,9 @@ export class RingTossSimulation {
         }
 
         const snowGrad = bctx.createLinearGradient(0, floorY - 14, 0, height);
-        snowGrad.addColorStop(0, 'rgba(225, 240, 255, 0.22)');
-        snowGrad.addColorStop(0.28, 'rgba(185, 212, 240, 0.14)');
-        snowGrad.addColorStop(1, 'rgba(12, 20, 34, 0.85)');
+        snowGrad.addColorStop(0, theme.snowTop);
+        snowGrad.addColorStop(0.28, theme.snowMid);
+        snowGrad.addColorStop(1, theme.snowBot);
 
         bctx.beginPath();
         bctx.moveTo(0, height);
@@ -2494,7 +2575,7 @@ export class RingTossSimulation {
           floorY - 2
         );
         bctx.quadraticCurveTo(leftWall + playWidth * 0.75, floorY - 9, rightWall, floorY + 2);
-        bctx.strokeStyle = 'rgba(235, 246, 255, 0.32)';
+        bctx.strokeStyle = theme.snowRim;
         bctx.lineWidth = 2;
         bctx.stroke();
       }
@@ -3811,10 +3892,11 @@ export class RingTossSimulation {
   drawSnowflakes(ctx) {
     const flakes = this.snowflakes;
     const len = flakes.length;
+    const styles = this.theme?.flakeStyles || SNOW_BUCKET_STYLES;
     if (this.isMobile) {
       // Ultra-fast hardware quad blits on mobile (0 arc tessellation, 4 fillStyle changes total!)
       for (let bucket = 0; bucket < 4; bucket++) {
-        ctx.fillStyle = SNOW_BUCKET_STYLES[bucket];
+        ctx.fillStyle = styles[bucket];
         for (let i = 0; i < len; i++) {
           const f = flakes[i];
           if (f.opacityBucket !== bucket) continue;
@@ -3836,7 +3918,7 @@ export class RingTossSimulation {
         hasAny = true;
       }
       if (hasAny) {
-        ctx.fillStyle = SNOW_BUCKET_STYLES[bucket];
+        ctx.fillStyle = styles[bucket];
         ctx.fill();
       }
     }

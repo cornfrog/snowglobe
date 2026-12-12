@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  fetchLeaderboard,
+  isFirebaseConfigured,
+  readSavedPlayerName,
+  submitLeaderboardScore,
+} from './game/leaderboard';
+import {
+  MILESTONES,
+  SNOWGLOBE_THEMES,
+  findNewlyUnlockedMilestones,
+  readSelectedTheme,
+  readUnlockedMilestones,
+  saveSelectedTheme,
+  saveUnlockedMilestones,
+} from './game/progression';
+import {
   RING_COUNT,
   RingTossSimulation,
   getCountdownDurationMs,
@@ -16,6 +31,7 @@ import {
   playGrinchStealSound,
   playHookSound,
   playJetSound,
+  playMilestoneSound,
   playPopOffSound,
   playPowerUpSound,
   playSantaBonusSound,
@@ -146,6 +162,28 @@ export default function App() {
   const [bestWave, setBestWave] = useState(() => readBestWave());
   const [pressedJets, setPressedJets] = useState({ left: false, right: false });
 
+  // Global Leaderboard & Progression Hub state
+  const [playerName, setPlayerName] = useState(() => readSavedPlayerName());
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [hubTab, setHubTab] = useState('board'); // 'board' | 'milestones' | 'themes'
+  const [leaderboardEntries, setLeaderboardEntries] = useState([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState(null);
+  const [isGlobalBoard, setIsGlobalBoard] = useState(() => isFirebaseConfigured());
+  const [submittingScore, setSubmittingScore] = useState(false);
+  const [scoreSubmitted, setScoreSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
+  const [lastSubmittedId, setLastSubmittedId] = useState(null);
+
+  const [unlockedMilestones, setUnlockedMilestones] = useState(() => readUnlockedMilestones());
+  const [selectedTheme, setSelectedTheme] = useState(() => readSelectedTheme());
+  const [milestoneToast, setMilestoneToast] = useState(null);
+  const [hasUnseenUnlock, setHasUnseenUnlock] = useState(false);
+
+  const unlockedRef = useRef(unlockedMilestones);
+  const selectedThemeRef = useRef(selectedTheme);
+  const toastTimerRef = useRef(null);
+
   const deviceMotion = useRef({
     shakenInXDirection: 0,
     shakenInYDirection: 0,
@@ -165,6 +203,14 @@ export default function App() {
   useEffect(() => {
     challengesRef.current = challenges;
   }, [challenges]);
+
+  useEffect(() => {
+    unlockedRef.current = unlockedMilestones;
+  }, [unlockedMilestones]);
+
+  useEffect(() => {
+    selectedThemeRef.current = selectedTheme;
+  }, [selectedTheme]);
 
   const handleDeviceMotion = useCallback((event) => {
     const accelWithGravity = event.accelerationIncludingGravity;
@@ -288,7 +334,61 @@ export default function App() {
     simRef.current?.resetGame();
     setShowEndCard(false);
     setIsNewBest(false);
+    setScoreSubmitted(false);
+    setSubmitError(null);
+    setSubmittingScore(false);
   }, []);
+
+  const loadLeaderboard = useCallback(async () => {
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    const result = await fetchLeaderboard(15);
+    setLeaderboardEntries(result.entries);
+    setIsGlobalBoard(result.isGlobal);
+    setLeaderboardError(result.error);
+    setLeaderboardLoading(false);
+  }, []);
+
+  const handleOpenLeaderboard = useCallback(
+    (tab = 'board') => {
+      setHubTab(tab);
+      setShowLeaderboard(true);
+      setHasUnseenUnlock(false);
+      if (tab === 'board') {
+        loadLeaderboard();
+      }
+    },
+    [loadLeaderboard]
+  );
+
+  const handleSelectTheme = useCallback((themeId) => {
+    setSelectedTheme(themeId);
+    saveSelectedTheme(themeId);
+    simRef.current?.setTheme(themeId);
+  }, []);
+
+  const handleSubmitScore = async (e) => {
+    e.preventDefault();
+    if (submittingScore || scoreSubmitted) return;
+    setSubmittingScore(true);
+    setSubmitError(null);
+
+    const res = await submitLeaderboardScore({
+      name: playerName,
+      score: round.score,
+      wave: round.wave,
+      rings: round.totalRingsStacked || round.hookedCount,
+    });
+
+    setSubmittingScore(false);
+    if (res.ok) {
+      setScoreSubmitted(true);
+      setIsGlobalBoard(res.isGlobal);
+      setLastSubmittedId(res.entry?.id || null);
+    } else {
+      setSubmitError(res.error || 'Could not save score.');
+    }
+  };
 
   const handleToggleChallenge = useCallback((key) => {
     setChallenges((prev) => {
@@ -298,6 +398,8 @@ export default function App() {
       setBestScore(readBestScore(next));
       setShowEndCard(false);
       setIsNewBest(false);
+      setScoreSubmitted(false);
+      setSubmitError(null);
       return next;
     });
   }, []);
@@ -366,109 +468,70 @@ export default function App() {
       });
     };
 
-    const sim = new RingTossSimulation(canvas, challengesRef.current, {
-      onProgress: (snap) => {
-        setRound(snap);
-      },
-      onTimerTick: (displayMs, urgent, powerUpRatio) => {
-        if (timerTextRef.current) {
-          timerTextRef.current.textContent = formatTime(displayMs);
-          timerTextRef.current.classList.toggle('is-urgent', urgent);
-        }
-        if (hudPillRef.current) {
-          hudPillRef.current.classList.toggle('is-urgent', urgent);
-        }
-        if (powerUpBarRef.current) {
-          powerUpBarRef.current.style.transform = `scaleX(${powerUpRatio || 0})`;
-        }
-      },
-      onPowerUpChange: (powerUp) => {
-        setActivePowerUp(powerUp);
-      },
-      onGiftCollected: (info) => {
-        setRound(info);
-        playPowerUpSound(info.powerUpType, mutedRef.current);
-      },
-      onWaveClear: (snap) => {
-        setRound(snap);
-        playWaveClearSound(snap.wave, mutedRef.current);
-        setBestWave((prev) => {
-          if (prev === null || snap.wave > prev) {
-            saveBestWave(snap.wave);
-            return snap.wave;
+    const checkMilestones = (snap) => {
+      const prevIds = unlockedRef.current;
+      const newlyUnlocked = findNewlyUnlockedMilestones(snap, prevIds);
+      if (newlyUnlocked.length === 0) return;
+
+      const nextIds = [...prevIds, ...newlyUnlocked.map((m) => m.id)];
+      unlockedRef.current = nextIds;
+      saveUnlockedMilestones(nextIds);
+      setUnlockedMilestones(nextIds);
+      setHasUnseenUnlock(true);
+      playMilestoneSound(mutedRef.current);
+
+      // Check if this unlock crossed a Snowglobe Theme unlock threshold!
+      const unlockedTheme = SNOWGLOBE_THEMES.find(
+        (t) => t.requiredMilestones > prevIds.length && t.requiredMilestones <= nextIds.length
+      );
+
+      const first = newlyUnlocked[0];
+      setMilestoneToast({
+        icon: first.icon,
+        title:
+          newlyUnlocked.length > 1
+            ? `${first.title} (+${newlyUnlocked.length - 1} more)`
+            : first.title,
+        themeUnlockedName: unlockedTheme ? `${unlockedTheme.icon} ${unlockedTheme.name}` : null,
+      });
+
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        setMilestoneToast(null);
+      }, 3600);
+    };
+
+    const sim = new RingTossSimulation(
+      canvas,
+      challengesRef.current,
+      {
+        onProgress: (snap) => {
+          setRound(snap);
+        },
+        onTimerTick: (displayMs, urgent, powerUpRatio) => {
+          if (timerTextRef.current) {
+            timerTextRef.current.textContent = formatTime(displayMs);
+            timerTextRef.current.classList.toggle('is-urgent', urgent);
           }
-          return prev;
-        });
-      },
-      onWindGust: () => {
-        playWindGustSound(mutedRef.current);
-      },
-      onBossIntro: (snap) => {
-        setRound(snap);
-        playBossIntroSound(mutedRef.current);
-      },
-      onBossHit: (info) => {
-        setRound(info);
-        playBossHitSound(info.bossHp, mutedRef.current);
-      },
-      onBossDefeat: (snap) => {
-        setRound(snap);
-        playBossDefeatSound(mutedRef.current);
-      },
-      onCoalClear: (snap) => {
-        setRound(snap);
-        playCoalClearSound(mutedRef.current);
-      },
-      onRingHooked: (info) => {
-        setRound(info);
-        playHookSound(info.hookedCount, mutedRef.current, info.isGolden);
-
-        if (info.won) {
-          setShowEndCard(true);
-          playVictorySound(mutedRef.current);
-          recordVictoryScore(info.score);
-        }
-      },
-      onSantaApproach: () => {
-        playSleighBellsSound(mutedRef.current);
-      },
-      onSantaCatch: (info) => {
-        setRound(info);
-        playSantaBonusSound(mutedRef.current);
-
-        if (info.won) {
-          setShowEndCard(true);
-          playVictorySound(mutedRef.current);
-          recordVictoryScore(info.score);
-        }
-      },
-      onGrinchSneak: () => {
-        playGrinchSneakSound(mutedRef.current);
-      },
-      onGrinchFoiled: (snap) => {
-        setRound(snap);
-        playGrinchFoiledSound(mutedRef.current);
-      },
-      onGrinchSteal: (snap) => {
-        setRound(snap);
-        playGrinchStealSound(mutedRef.current);
-      },
-      onRingPopped: (snap) => {
-        setRound(snap);
-        playPopOffSound(mutedRef.current);
-      },
-      onBounceMismatch: () => {
-        playBounceTinkSound(mutedRef.current);
-      },
-      onCountdownTick: () => {
-        playTickSound(mutedRef.current);
-      },
-      onTimeUp: (snap) => {
-        setRound(snap);
-        setShowEndCard(true);
-        playTimeUpSound(mutedRef.current);
-        if (challengesRef.current.endless) {
-          recordVictoryScore(snap.score);
+          if (hudPillRef.current) {
+            hudPillRef.current.classList.toggle('is-urgent', urgent);
+          }
+          if (powerUpBarRef.current) {
+            powerUpBarRef.current.style.transform = `scaleX(${powerUpRatio || 0})`;
+          }
+        },
+        onPowerUpChange: (powerUp) => {
+          setActivePowerUp(powerUp);
+        },
+        onGiftCollected: (info) => {
+          setRound(info);
+          playPowerUpSound(info.powerUpType, mutedRef.current);
+          checkMilestones(info);
+        },
+        onWaveClear: (snap) => {
+          setRound(snap);
+          playWaveClearSound(snap.wave, mutedRef.current);
+          checkMilestones(snap);
           setBestWave((prev) => {
             if (prev === null || snap.wave > prev) {
               saveBestWave(snap.wave);
@@ -476,11 +539,96 @@ export default function App() {
             }
             return prev;
           });
-        } else {
-          setIsNewBest(false);
-        }
+        },
+        onWindGust: () => {
+          playWindGustSound(mutedRef.current);
+        },
+        onBossIntro: (snap) => {
+          setRound(snap);
+          playBossIntroSound(mutedRef.current);
+        },
+        onBossHit: (info) => {
+          setRound(info);
+          playBossHitSound(info.bossHp, mutedRef.current);
+        },
+        onBossDefeat: (snap) => {
+          setRound(snap);
+          playBossDefeatSound(mutedRef.current);
+          checkMilestones(snap);
+        },
+        onCoalClear: (snap) => {
+          setRound(snap);
+          playCoalClearSound(mutedRef.current);
+          checkMilestones(snap);
+        },
+        onRingHooked: (info) => {
+          setRound(info);
+          playHookSound(info.hookedCount, mutedRef.current, info.isGolden);
+          checkMilestones(info);
+
+          if (info.won) {
+            setShowEndCard(true);
+            playVictorySound(mutedRef.current);
+            recordVictoryScore(info.score);
+          }
+        },
+        onSantaApproach: () => {
+          playSleighBellsSound(mutedRef.current);
+        },
+        onSantaCatch: (info) => {
+          setRound(info);
+          playSantaBonusSound(mutedRef.current);
+          checkMilestones(info);
+
+          if (info.won) {
+            setShowEndCard(true);
+            playVictorySound(mutedRef.current);
+            recordVictoryScore(info.score);
+          }
+        },
+        onGrinchSneak: () => {
+          playGrinchSneakSound(mutedRef.current);
+        },
+        onGrinchFoiled: (snap) => {
+          setRound(snap);
+          playGrinchFoiledSound(mutedRef.current);
+          checkMilestones(snap);
+        },
+        onGrinchSteal: (snap) => {
+          setRound(snap);
+          playGrinchStealSound(mutedRef.current);
+        },
+        onRingPopped: (snap) => {
+          setRound(snap);
+          playPopOffSound(mutedRef.current);
+        },
+        onBounceMismatch: () => {
+          playBounceTinkSound(mutedRef.current);
+        },
+        onCountdownTick: () => {
+          playTickSound(mutedRef.current);
+        },
+        onTimeUp: (snap) => {
+          setRound(snap);
+          setShowEndCard(true);
+          checkMilestones(snap);
+          playTimeUpSound(mutedRef.current);
+          if (challengesRef.current.endless) {
+            recordVictoryScore(snap.score);
+            setBestWave((prev) => {
+              if (prev === null || snap.wave > prev) {
+                saveBestWave(snap.wave);
+                return snap.wave;
+              }
+              return prev;
+            });
+          } else {
+            setIsNewBest(false);
+          }
+        },
       },
-    });
+      selectedThemeRef.current
+    );
     simRef.current = sim;
 
     const handleResize = () => {
@@ -509,12 +657,15 @@ export default function App() {
       window.removeEventListener('deviceorientation', handleDeviceOrientation);
       if (holdIntervals.left) clearInterval(holdIntervals.left);
       if (holdIntervals.right) clearInterval(holdIntervals.right);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, [handleDeviceMotion, handleDeviceOrientation]);
 
   // Keyboard controls for desktop play
   useEffect(() => {
     const handleKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
       if (e.repeat) return;
       if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'KeyZ') {
         e.preventDefault();
@@ -641,14 +792,27 @@ export default function App() {
 
           <div className="hud-actions">
             {gameEnabled && (
-              <button
-                type="button"
-                className="hud-icon-btn"
-                onClick={handleReset}
-                title="Reset rings (R)"
-              >
-                ↺ Reset
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="hud-icon-btn icon-only hub-btn"
+                  onClick={() => handleOpenLeaderboard('board')}
+                  aria-label="Open Leaderboard, Milestones, and Themes"
+                  title="Leaderboard, Milestones & Themes"
+                >
+                  🏆
+                  {hasUnseenUnlock && <span className="hud-notify-dot" aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  className="hud-icon-btn"
+                  onClick={handleReset}
+                  aria-label="Reset rings"
+                  title="Reset rings (R)"
+                >
+                  ↺<span className="hide-mobile"> Reset</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -798,6 +962,19 @@ export default function App() {
             </span>
           </div>
         )}
+        {/* Milestone Unlocked Toast (non-blocking, auto-fades) */}
+        {gameEnabled && milestoneToast && (
+          <div className="milestone-toast" role="status" aria-live="polite">
+            <span className="milestone-toast-main">
+              {milestoneToast.icon} Milestone: {milestoneToast.title}!
+            </span>
+            {milestoneToast.themeUnlockedName && (
+              <span className="milestone-toast-sub">
+                🎨 Theme Unlocked: {milestoneToast.themeUnlockedName}
+              </span>
+            )}
+          </div>
+        )}
       </header>
 
       {/* Victory / Endless Summary / Time's Up Overlay */}
@@ -908,6 +1085,47 @@ export default function App() {
             )}
           </div>
 
+          {/* Score Submission Form (Name + auto-captured Wave & Score) */}
+          {round.score > 0 && (
+            <div className="score-submit-wrap">
+              {scoreSubmitted ? (
+                <div className="score-submitted-row">
+                  <span className="score-submitted-msg">
+                    ✓ Saved to {isGlobalBoard ? 'Global' : 'Local'} Board!
+                  </span>
+                  <button
+                    type="button"
+                    className="score-view-btn"
+                    onClick={() => handleOpenLeaderboard('board')}
+                  >
+                    View 🏆
+                  </button>
+                </div>
+              ) : (
+                <form className="score-submit-form" onSubmit={handleSubmitScore}>
+                  <input
+                    type="text"
+                    className="score-name-input"
+                    value={playerName}
+                    onChange={(e) => setPlayerName(e.target.value)}
+                    placeholder="Enter your name..."
+                    maxLength={16}
+                    autoComplete="nickname"
+                    aria-label="Player name for leaderboard"
+                  />
+                  <button
+                    type="submit"
+                    className="score-save-btn"
+                    disabled={submittingScore || !playerName.trim()}
+                  >
+                    {submittingScore ? '...' : 'Save'}
+                  </button>
+                </form>
+              )}
+              {submitError && <div className="score-submit-error">{submitError}</div>}
+            </div>
+          )}
+
           <div className="victory-actions">
             <button type="button" className="btn-primary" onClick={handleReset}>
               {challenges.endless || round.won ? 'Play Again' : 'Try Again'}
@@ -923,6 +1141,197 @@ export default function App() {
             )}
           </div>
         </section>
+      )}
+
+      {/* 3-Tab Hub Modal: Global Leaderboard | Milestones | Themes */}
+      {showLeaderboard && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setShowLeaderboard(false)}
+        >
+          <section
+            className="leaderboard-card"
+            role="dialog"
+            aria-label="Leaderboard, Milestones, and Themes"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="leaderboard-header">
+              <div className="hub-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'board'}
+                  className={`hub-tab${hubTab === 'board' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setHubTab('board');
+                    loadLeaderboard();
+                  }}
+                >
+                  🏆 Board
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'milestones'}
+                  className={`hub-tab${hubTab === 'milestones' ? ' is-active' : ''}`}
+                  onClick={() => setHubTab('milestones')}
+                >
+                  🎖️ {unlockedMilestones.length}/{MILESTONES.length}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'themes'}
+                  className={`hub-tab${hubTab === 'themes' ? ' is-active' : ''}`}
+                  onClick={() => setHubTab('themes')}
+                >
+                  🎨 Themes
+                </button>
+              </div>
+              <div className="leaderboard-header-btns">
+                {hubTab === 'board' && (
+                  <button
+                    type="button"
+                    className="hud-icon-btn icon-only"
+                    onClick={loadLeaderboard}
+                    aria-label="Refresh leaderboard"
+                    title="Refresh"
+                  >
+                    ↻
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="hud-icon-btn icon-only"
+                  onClick={() => setShowLeaderboard(false)}
+                  aria-label="Close"
+                  title="Close"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {hubTab === 'board' && (
+              <>
+                {!isGlobalBoard && (
+                  <p className="leaderboard-note" style={{ marginBottom: 10 }}>
+                    Local Board — add Firebase URL in <code>.env.local</code> to go global
+                  </p>
+                )}
+                {leaderboardError && <div className="leaderboard-error">{leaderboardError}</div>}
+
+                {leaderboardLoading ? (
+                  <div className="leaderboard-empty">Loading scores...</div>
+                ) : leaderboardEntries.length === 0 ? (
+                  <div className="leaderboard-empty">
+                    No scores yet—finish a run and claim #1!
+                  </div>
+                ) : (
+                  <ol className="leaderboard-list">
+                    {leaderboardEntries.map((entry, idx) => {
+                      const medal =
+                        idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                      const isMine = lastSubmittedId && entry.id === lastSubmittedId;
+                      return (
+                        <li
+                          key={entry.id}
+                          className={`leaderboard-row${isMine ? ' is-mine' : ''}`}
+                        >
+                          <span className="lb-rank">{medal}</span>
+                          <span className="lb-name">{entry.name}</span>
+                          <span className="lb-wave">W{entry.wave}</span>
+                          <span className="lb-score">{entry.score.toLocaleString()}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </>
+            )}
+
+            {hubTab === 'milestones' && (
+              <>
+                <div className="milestone-progress-wrap">
+                  <span className="milestone-progress-lbl">
+                    {unlockedMilestones.length} of {MILESTONES.length} Milestones Unlocked
+                  </span>
+                  <div className="milestone-progress-track">
+                    <div
+                      className="milestone-progress-fill"
+                      style={{
+                        width: `${(unlockedMilestones.length / MILESTONES.length) * 100}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <ul className="milestone-list">
+                  {MILESTONES.map((m) => {
+                    const done = unlockedMilestones.includes(m.id);
+                    return (
+                      <li
+                        key={m.id}
+                        className={`milestone-item${done ? ' is-unlocked' : ''}`}
+                      >
+                        <span className="milestone-icon">{m.icon}</span>
+                        <div className="milestone-text">
+                          <span className="milestone-title">{m.title}</span>
+                          <span className="milestone-desc">{m.desc}</span>
+                        </div>
+                        <span className="milestone-check">{done ? '✓' : '○'}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+
+            {hubTab === 'themes' && (
+              <>
+                <p className="leaderboard-note" style={{ marginBottom: 10 }}>
+                  Unlock new Snowglobe Themes by completing Milestones ({unlockedMilestones.length}{' '}
+                  unlocked)
+                </p>
+                <div className="theme-grid">
+                  {SNOWGLOBE_THEMES.map((theme) => {
+                    const unlocked = unlockedMilestones.length >= theme.requiredMilestones;
+                    const equipped = selectedTheme === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        disabled={!unlocked}
+                        className={`theme-card${equipped ? ' is-equipped' : ''}${
+                          unlocked ? '' : ' is-locked'
+                        }`}
+                        onClick={() => handleSelectTheme(theme.id)}
+                      >
+                        <span
+                          className="theme-swatch"
+                          style={{ background: theme.previewGradient }}
+                        >
+                          {theme.icon}
+                        </span>
+                        <span className="theme-info">
+                          <span className="theme-name">{theme.name}</span>
+                          <span className="theme-status">
+                            {equipped
+                              ? '✓ Equipped'
+                              : unlocked
+                                ? 'Tap to equip'
+                                : `🔒 ${theme.requiredMilestones} milestones`}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
       )}
 
       {/* Prominent Floating Motion Permission Pill (iOS Safari) */}

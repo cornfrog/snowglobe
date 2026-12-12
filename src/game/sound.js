@@ -622,3 +622,29 @@ export function playCoalClearSound(muted) {
   osc.start(now);
   osc.stop(now + 0.15);
 }
+
+// Sparkling trophy-unlock chime when a Milestone is completed!
+export function playMilestoneSound(muted) {
+  if (muted) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const notes = [783.99, 1046.5, 1318.51, 1567.98];
+  notes.forEach((freq, i) => {
+    const start = now + i * 0.055;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(0.095, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.38);
+  });
+}
